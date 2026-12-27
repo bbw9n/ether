@@ -1,0 +1,11 @@
+[package]
+name = "ether-gql"
+description = "GraphQL for Ether: a schema generated from the catalog, and documents compiled to plans"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ether-core.workspace = true
+ether-catalog.workspace = true
+ether-ql.workspace = true
+serde_json.workspace = true

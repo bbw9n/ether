@@ -1,0 +1,13 @@
+[package]
+name = "ether-ql"
+description = "EtherQL: parses query expressions and lowers them to the Ether plan IR"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ether-core.workspace = true
+ether-catalog.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

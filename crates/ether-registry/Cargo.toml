@@ -1,0 +1,24 @@
+[package]
+name = "ether-registry"
+description = "Ether registry: validates published catalog namespaces and serves the active revision"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# Needed to accept catalogs that declare `relational` resources.
+relational = ["etherd/relational"]
+
+[dependencies]
+ether-catalog.workspace = true
+ether-core.workspace = true
+etherd.workspace = true
+ether-gen.workspace = true
+ether-gql.workspace = true
+axum.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
+
+[dev-dependencies]
+tower.workspace = true
+sqlx.workspace = true

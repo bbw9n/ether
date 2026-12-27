@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+ether-core = { path = "crates/ether-core" }
+ether-catalog = { path = "crates/ether-catalog" }
+ether-thrift = { path = "crates/ether-thrift" }
+ether-grpc = { path = "crates/ether-grpc" }
+ether-ql = { path = "crates/ether-ql" }
+etherd = { path = "crates/etherd" }
+ether-registry = { path = "crates/ether-registry" }
+ether-gen = { path = "crates/ether-gen" }
+ether-gql = { path = "crates/ether-gql" }
+ether-relational = { path = "crates/ether-relational" }
+
+futures = "0.3"
+# Only ether-relational uses it. No file formats: tables come from the catalog.
+datafusion = { version = "56", default-features = false, features = ["sql", "recursive_protection"] }
+tokio = "1"
+serde_json = "1"
+axum = { version = "0.8", features = ["http2"] }
+http-body-util = "0.1"
+# Registry storage and the HTTP client that etherd and the CLI use to reach the registry.
+# ponytail: both without TLS; turn on a TLS feature when either leaves a trusted network.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+# gRPC backing: HTTP/2 framing, and protobuf encoded from the .proto at runtime
+bytes = "1"
+h2 = "0.4"
+http = "1"
+prost-reflect = "0.16"
+protox = "0.10"
+# Independent implementations for the mock services in tests
+thrift = "0.17"
+tonic = "0.14"
+tonic-prost = "0.14"
+prost = "0.14"
+tokio-stream = { version = "0.1", features = ["net"] }
+tower = { version = "0.5", features = ["util"] }
+
+# Debug info for dependencies is most of a debug build's size (DataFusion alone is
+# several GB); our own crates keep theirs.
+[profile.dev.package."*"]
+debug = false

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ether catalog</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1c1e21; --muted: #5f6772; --bg: #fff; --card: #f5f6f8; --line: #d9dde3; --accent: #0b5cad; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e6e8eb; --muted: #9aa3ad; --bg: #15171a; --card: #1e2126; --line: #333941; --accent: #7db7f0; } }
+  body { margin: 0 auto; max-width: 60rem; padding: 1.5rem 1rem 4rem; font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  h1 { font-size: 1.4rem; margin: 0; }
+  h2 { font-size: 1.05rem; margin: 2rem 0 .5rem; }
+  header p, .muted { color: var(--muted); margin: .2rem 0 1rem; }
+  input { width: 100%; box-sizing: border-box; padding: .55rem .7rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  article { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .7rem .9rem; margin: .6rem 0; }
+  article h3 { margin: 0; font: 600 1rem ui-monospace, monospace; overflow-wrap: anywhere; }
+  code, .sig { font: .85rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+  .sig { margin: .3rem 0; white-space: pre-wrap; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .1rem .9rem; margin: .4rem 0 0; font-size: .9rem; }
+  dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+  a { color: var(--accent); }
+  .tag { font-size: .75rem; border: 1px solid var(--line); border-radius: 99px; padding: 0 .5rem; margin-left: .4rem; color: var(--muted); font-weight: 400; font-family: system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ether catalog</h1>
+  <p id="summary">Loading…</p>
+  <label for="q" class="muted">Search names, owners, descriptions, types and services</label>
+  <input id="q" type="search" autocomplete="off" autofocus>
+</header>
+<main id="main" aria-live="polite"></main>
+<script>
+// Everything shown comes from the catalog, which publishers write: it is only ever put
+// into the page as text, never as HTML.
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+let catalog = { resources: [], queries: [], types: [] };
+
+// A type signature, with each declared type name linking to its definition.
+function typed(text) {
+  const span = el('span');
+  const names = new Set(catalog.types.map(t => t.name));
+  for (const part of text.split(/([A-Za-z_][\w.]*)/)) {
+    if (names.has(part)) { const a = el('a', part); a.href = '#type-' + part; span.append(a); }
+    else span.append(part);
+  }
+  return span;
+}
+function rows(pairs) {
+  const dl = el('dl');
+  for (const [k, v] of pairs) if (v != null && v !== '') { dl.append(el('dt', k)); const dd = el('dd'); dd.append(v instanceof Node ? v : el('code', v)); dl.append(dd); }
+  return dl;
+}
+function card(id, title, tag) {
+  const a = el('article'); a.id = id;
+  const h = el('h3', title); if (tag) h.append(el('span', tag, 'tag'));
+  a.append(h); return a;
+}
+const views = {
+  resources: r => {
+    const a = card('resource-' + r.name, r.name, r.lifecycle);
+    if (r.description) a.append(el('div', r.description));
+    const sig = el('div', null, 'sig'); sig.append(r.operation + '[', typed(r.types.join(', ')), ']'); a.append(sig);
+    a.append(rows([['Owner', r.owner], ['Contact', r.contact], ['Backing', r.service ? r.backing + ' · ' + r.service : r.backing], ['Policy', r.policy], ['HTTP', r.http]]));
+    return a;
+  },
+  queries: q => {
+    const a = card('query-' + q.name, q.name);
+    const sig = el('div', null, 'sig'); sig.append('(', typed(q.params.map(p => p.name + ': ' + p.type).join(', ')), '): ', typed(q.result)); a.append(sig);
+    a.append(rows([['Policy', q.policy], ['HTTP', q.http], ['gRPC', q.grpc]]));
+    return a;
+  },
+  types: t => {
+    const a = card('type-' + t.name, t.name);
+    const sig = el('div', null, 'sig'); sig.append(typed(t.definition)); a.append(sig);
+    return a;
+  },
+};
+function render() {
+  const words = document.getElementById('q').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const main = document.getElementById('main'); main.replaceChildren();
+  let shown = 0;
+  for (const [kind, title] of [['resources', 'Resources'], ['queries', 'Queries'], ['types', 'Types']]) {
+    const items = catalog[kind].filter(x => { const text = JSON.stringify(x).toLowerCase(); return words.every(w => text.includes(w)); });
+    if (!items.length) continue;
+    shown += items.length;
+    main.append(el('h2', title + ' (' + items.length + ')'));
+    for (const x of items) main.append(views[kind](x));
+  }
+  if (!shown) main.append(el('p', 'Nothing matches.', 'muted'));
+}
+document.getElementById('q').addEventListener('input', render);
+fetch('/v1/catalog').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(c => {
+  catalog = c;
+  document.getElementById('summary').textContent =
+    (c.revision == null ? 'Local catalog' : 'Revision ' + c.revision) + ' · ' + c.resources.length + ' resources · ' + c.queries.length + ' queries · ' + c.types.length + ' types';
+  render();
+  if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+}).catch(e => { document.getElementById('summary').textContent = 'Could not load the catalog: ' + e.message; });
+</script>
+</body>
+</html>

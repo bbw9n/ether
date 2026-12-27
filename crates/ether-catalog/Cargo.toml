@@ -1,0 +1,10 @@
+[package]
+name = "ether-catalog"
+description = "Ether catalog declarations and the config adapter that maps a batch RPC to a resource"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ether-core.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["time"] }

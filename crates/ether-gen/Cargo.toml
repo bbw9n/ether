@@ -1,0 +1,14 @@
+[package]
+name = "ether-gen"
+description = "Ether interface generators: Thrift IDL, .proto and OpenAPI from the catalog's types and queries"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ether-catalog.workspace = true
+ether-core.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ether-thrift.workspace = true
+protox.workspace = true

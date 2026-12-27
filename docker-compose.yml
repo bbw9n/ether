@@ -1,0 +1,192 @@
+# Everything needed to try Ether locally:
+#
+#   postgres   registry storage
+#   registry   validates published namespaces, serves the active revision   -> localhost:8090
+#   mock-ecom       mock product, shop, order and payment gRPC services
+#   mock-inventory  mock inventory Thrift service (the pilot): slow at times, fails at times
+#   seed            one-shot: publishes the demo `commerce`, `inventory` and `storefront` namespaces
+#   etherd     follows the registry and serves queries                      -> localhost:8080
+#
+#   cp .env.example .env      # then fill in the two secrets
+#   docker compose up --build
+#
+#   curl -s localhost:8080/v1/status
+#   open http://localhost:8080/catalog        # catalog browser
+#   curl -s -X POST localhost:8080/v1/query/inventory.listing \
+#        -H 'content-type: application/json' -H 'x-ether-caller: storefront-api' \
+#        -d '{"ids": [1, 2, 7], "region": "eu"}'
+#   curl -s -X POST localhost:8080/v1/query/commerce.productDetail \
+#        -H 'content-type: application/json' -H 'x-ether-caller: storefront-api' \
+#        -d '{"id": 7, "locale": "en-GB"}'
+#
+# A persisted GraphQL operation (the storefront's product page); the schema comes from
+# `cargo run -p ether-cli -- gen graphql --out api`:
+#
+#   curl -s -X POST localhost:8080/v1/gql/storefront.ProductPage \
+#        -H 'content-type: application/json' -H 'x-ether-caller: storefront-api' \
+#        -d '{"variables": {"id": "3", "region": "eu", "related": [1, 2]}}'
+#
+# A write (an `Execute` resource), sent to the inventory service exactly once:
+#
+#   curl -s -X POST localhost:8080/v1/execute/inventory.reserve \
+#        -H 'content-type: application/json' -H 'x-ether-caller: checkout-api' \
+#        -d '{"productId": 3, "quantity": 2, "orderRef": "order-1"}'
+#
+# The same write as a persisted GraphQL mutation:
+#
+#   curl -s -X POST localhost:8080/v1/gql/checkout.ReserveStock \
+#        -H 'content-type: application/json' -H 'x-ether-caller: checkout-api' \
+#        -d '{"variables": {"product": "3", "quantity": "2", "order": "order-1"}}'
+#
+# The relational backend: a payment audit over a day of orders (SQL run by DataFusion,
+# with the day and currency filters sent to the order service):
+#
+#   curl -s -X POST localhost:8080/v1/query/finance.paymentAudit \
+#        -H 'content-type: application/json' -H 'x-ether-caller: finance-api' \
+#        -d '{"day": "2026-01-05", "currency": "EUR", "minTotal": 20.0}'
+#
+# A ClickHouse table joined with the shop service (the day range and currency are sent
+# to ClickHouse; shop names are looked up by key):
+#
+#   curl -s -X POST localhost:8080/v1/query/analytics.topShops \
+#        -H 'content-type: application/json' -H 'x-ether-caller: storefront-api' \
+#        -d '{"since": "2026-01-10", "until": "2026-01-12", "currency": "EUR"}'
+#
+# The same port serves gRPC, one method per query. With the generated proto in ./api
+# (cargo run -p ether-cli -- gen proto --out api) and grpcurl:
+#
+#   grpcurl -plaintext -import-path api -proto commerce.proto -H 'x-ether-caller: feed-api' \
+#        -d '{"ids": [3, 999, 4]}' localhost:8080 commerce.CommerceQueries/Cards
+#
+# To publish from the host with the CLI (cargo run -p ether-cli -- ...), export
+# ETHER_REGISTRY_URL=http://localhost:8090 and the ETHER_REGISTRY_TOKEN from .env.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ether
+      POSTGRES_USER: ether
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (see .env.example)}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ether", "-d", "ether"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  registry:
+    build: .
+    image: ether:local
+    command: ["ether-registry", "--listen", "0.0.0.0:8090"]
+    environment:
+      DATABASE_URL: postgres://ether:${POSTGRES_PASSWORD}@postgres:5432/ether
+      ETHER_REGISTRY_TOKEN: ${ETHER_REGISTRY_TOKEN:?set ETHER_REGISTRY_TOKEN in .env (see .env.example)}
+      ETHER_REGISTRY_URL: http://127.0.0.1:8090
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8090:8090"
+    healthcheck:
+      test: ["CMD", "ether", "revisions"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The analytics store behind `analytics.dailySales`. Not published to the host.
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    environment:
+      CLICKHOUSE_USER: ether
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env (see .env.example)}
+    volumes:
+      - ./crates/etherd/tests/analytics/clickhouse.sql:/docker-entrypoint-initdb.d/analytics.sql:ro
+    healthcheck:
+      # The image has no shell. The client reads CLICKHOUSE_USER and CLICKHOUSE_PASSWORD;
+      # the query fails until the demo table is loaded.
+      test: ["CMD", "clickhouse-client", "--query", "SELECT throwIf(count() = 0) FROM analytics.daily_sales"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mock-ecom:
+    image: ether:local
+    command: ["mock_ecom"]
+    environment:
+      MOCK_ADDR: 0.0.0.0:50051
+    depends_on:
+      registry:
+        condition: service_started   # only so the image is built once, by `registry`
+
+  mock-inventory:
+    image: ether:local
+    command: ["mock_inventory"]
+    environment:
+      MOCK_ADDR: 0.0.0.0:9090
+      MOCK_LATENCY_MS: 5-25
+      MOCK_ERROR_RATE: "0.01"
+    depends_on:
+      registry:
+        condition: service_started
+
+  seed:
+    image: ether:local
+    # Two teams, two publishes: inventory builds on commerce, so commerce goes first.
+    command:
+      - sh
+      - -c
+      - >
+        ether publish /demo/commerce --namespace commerce --note "demo catalog" &&
+        ether publish /demo/inventory --namespace inventory --note "pilot: stock levels" &&
+        ether publish /demo/storefront --namespace storefront --note "product page (GraphQL)" &&
+        ether publish /demo/checkout --namespace checkout --note "reserve stock (GraphQL mutation)" &&
+        ether publish /demo/finance --namespace finance --note "payment audit (relational backend)" &&
+        ether publish /demo/analytics --namespace analytics --note "ClickHouse table joined with the shop service"
+
+    environment:
+      ETHER_REGISTRY_URL: http://registry:8090
+      ETHER_REGISTRY_TOKEN: ${ETHER_REGISTRY_TOKEN}
+      USER: seed
+    depends_on:
+      registry:
+        condition: service_healthy
+    restart: "no"
+
+  etherd:
+    image: ether:local
+    command:
+      - etherd
+      - --registry=http://registry:8090
+      - --listen=0.0.0.0:8080
+      - --cache=/var/cache/ether
+      - --poll=2
+      - --service=catalog.product=mock-ecom:50051
+      - --service=merchant.shop=mock-ecom:50051
+      - --service=finance.order=mock-ecom:50051
+      - --service=finance.payment=mock-ecom:50051
+      - --service=analytics.clickhouse=clickhouse:8123
+      - --service=inventory.stock=mock-inventory:9090
+    environment:
+      ETHER_REGISTRY_TOKEN: ${ETHER_REGISTRY_TOKEN}
+      # How etherd signs in to the service `analytics.clickhouse`.
+      ETHER_CLICKHOUSE_ANALYTICS_CLICKHOUSE_USER: ether
+      ETHER_CLICKHOUSE_ANALYTICS_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+    depends_on:
+      registry:
+        condition: service_healthy
+      mock-ecom:
+        condition: service_started
+      clickhouse:
+        condition: service_healthy
+      mock-inventory:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ethercache:/var/cache/ether
+
+volumes:
+  pgdata:
+  ethercache:

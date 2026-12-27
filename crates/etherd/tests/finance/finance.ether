@@ -1,0 +1,85 @@
+// The relational backend at work: a payment audit over a day of orders. Needs an etherd
+// built with `--features relational`.
+//
+// The order service can list orders by day and currency (a Scan); the payment service
+// only answers by ID (a Fetch). `auditByShop` is the whole audit in one SQL statement:
+// the scan is filtered at the service, each order's payment is looked up by key in
+// batches, and the rest (join, filter, group, order) runs here.
+//
+// `paymentAuditStaged` is the same audit by hand, with the lookup written in EtherQL
+// between two SQL steps.
+namespace finance
+
+type OrderId   = distinct Int64
+type PaymentId = distinct Int64
+type Order   = { id: OrderId, shopId: commerce.ShopId, paymentId: PaymentId, day: String, currency: String, total: Float64 }
+type Payment = { id: PaymentId, amount: Float64, status: String }
+
+// What the order service can filter by. A field that is not an Option must be pinned.
+type OrderFilter = { day: String, currency: String, shopId: Option[commerce.ShopId] }
+
+resource orders: Scan[OrderFilter, Order] = grpc {
+  service = "finance.order" idl = "finance.proto"
+  scan = ListOrders results = "orders"
+  filters = { day = "day", currency = "currency", shopId = "shop_id" }
+  limit = "limit" pageToken = "page_token" nextPageToken = "next_page_token"
+  rename = { shop_id = "shopId", payment_id = "paymentId" }
+  maxRows = 10000 timeout = 2000ms
+  owner = "finance-team" contact = "finance-oncall" lifecycle = Production description = "Orders of one day in one currency"
+  policy = service("finance-api")
+}
+
+resource payment: Fetch[PaymentId, Unit, Payment] = grpc {
+  service = "finance.payment" idl = "finance.proto"
+  batch = BatchGetPayments keys = "ids" results = "payments" resultKey = "id"
+  maxBatch = 50
+  owner = "finance-team" contact = "finance-oncall" lifecycle = Production description = "Payment by ID"
+  policy = service("finance-api")
+}
+
+type LargeOrderKey = { day: String, currency: String, minTotal: Float64 }
+type LargeOrder    = { id: OrderId, shopId: commerce.ShopId, paymentId: PaymentId, total: Float64 }
+
+// `day` and `currency` are filters of the scan, so the service applies them. `total` is
+// not, so that comparison runs here on the rows that come back.
+resource largeOrders: Fetch[LargeOrderKey, Unit, Seq[LargeOrder]] = relational {
+  tables = { orders = "orders" }
+  sql = "SELECT id, shopId, paymentId, total FROM orders WHERE day = $day AND currency = $currency AND total >= $minTotal"
+  maxRows = 10000
+  owner = "finance-team" contact = "finance-oncall" lifecycle = Production description = "Orders at or above a total"
+  policy = service("finance-api")
+}
+
+type AuditRow = { shopId: commerce.ShopId, mismatches: Int64, atRisk: Option[Float64] }
+
+// `payment` is keyed, so it is joined on `_key`. `o.day` and `o.currency` reach the order
+// service; the payments of the orders that remain are fetched 50 at a time.
+resource auditByShop: Fetch[LargeOrderKey, Unit, Seq[AuditRow]] = relational {
+  tables = { orders = "orders", payment = "payment" }
+  sql = "SELECT o.shopId AS shopId, count(*) AS mismatches, sum(o.total) AS atRisk FROM orders o LEFT JOIN payment p ON p._key = o.paymentId WHERE o.day = $day AND o.currency = $currency AND o.total >= $minTotal AND (p.amount IS NULL OR p.amount <> o.total) GROUP BY o.shopId ORDER BY mismatches DESC, shopId"
+  maxRows = 1000
+  owner = "finance-team" contact = "finance-oncall" lifecycle = Production description = "Orders whose payment is missing or differs, by shop"
+  policy = service("finance-api")
+}
+
+query paymentAudit(day: String, currency: String, minTotal: Float64): Seq[AuditRow] policy service("finance-api") =
+  auditByShop.get({ day = day, currency = currency, minTotal = minTotal })
+
+type Checked    = { shopId: commerce.ShopId, total: Float64, paid: Option[Float64] }
+type CheckedKey = { checked: Seq[Checked] }
+
+// A second stage: the rows are in the key, so there is nothing to scan.
+resource mismatchesByShop: Fetch[CheckedKey, Unit, Seq[AuditRow]] = relational {
+  sql = "SELECT shopId, count(*) AS mismatches, sum(total) AS atRisk FROM checked WHERE paid IS NULL OR paid <> total GROUP BY shopId ORDER BY mismatches DESC, shopId"
+  maxRows = 1000
+  owner = "finance-team" contact = "finance-oncall" lifecycle = Production description = "Orders whose payment is missing or differs, by shop"
+  policy = service("finance-api")
+}
+
+query paymentAuditStaged(day: String, currency: String, minTotal: Float64): Seq[AuditRow] policy service("finance-api") =
+  let large = largeOrders.get({ day = day, currency = currency, minTotal = minTotal }) in
+  let checked = for { o <- large } yield {
+    shopId = o.shopId, total = o.total,
+    paid = payment.fetch(o.paymentId) match { case None => None case Some(p) => Some(p.amount) }
+  } in
+  mismatchesByShop.get({ checked = checked })

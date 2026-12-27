@@ -1,0 +1,33 @@
+[package]
+name = "etherd"
+description = "Ether server: loads a catalog directory and serves it over HTTP"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# The relational backend (DataFusion). Off by default: it more than doubles the build.
+# Without it, a catalog that declares a `relational` resource is refused at load.
+relational = ["dep:ether-relational"]
+
+[dependencies]
+ether-core.workspace = true
+ether-catalog.workspace = true
+ether-thrift.workspace = true
+ether-grpc.workspace = true
+ether-ql.workspace = true
+ether-gen.workspace = true
+ether-gql.workspace = true
+ether-relational = { workspace = true, optional = true }
+http-body-util.workspace = true
+axum.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
+
+[dev-dependencies]
+thrift.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+prost.workspace = true
+tokio-stream.workspace = true
+tower.workspace = true

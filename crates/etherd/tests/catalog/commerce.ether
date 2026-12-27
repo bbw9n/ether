@@ -1,0 +1,79 @@
+namespace commerce
+type ProductId = distinct Int64
+type ShopId    = distinct Int64
+type Product = { id: ProductId, shopId: ShopId, title: String, skus: Seq[Int64], price: Option[Float64], status: Int64 }
+type Shop    = { id: ShopId, name: String, rating: Option[Float64] }
+type ProductView = { locale: String = "en-US" }
+
+// Entities let generated GraphQL link types: a `shopId: ShopId` field is an edge to Shop.
+entity Product { key: ProductId, core: product }
+entity Shop    { key: ShopId,    core: shop }
+
+resource product: Fetch[ProductId, ProductView, Product] = grpc {
+  service = "catalog.product" idl = "ecom.proto"
+  batch = BatchGetProducts keys = "ids" view = { locale = "locale" }
+  results = "products" resultKey = "id"
+  rename = { shop_id = "shopId", sku_ids = "skus" }
+  maxBatch = 20 timeout = 500ms
+  owner = "catalog-team" contact = "catalog-oncall" lifecycle = Production description = "Product by ID"
+  policy = anyOf(service("feed-api"), service("storefront-api"))
+}
+resource shop: Fetch[ShopId, Unit, Shop] = grpc {
+  service = "merchant.shop" idl = "ecom.proto"
+  batch = BatchGetShops keys = "ids" results = "shops"
+  owner = "shop-team" contact = "shop-oncall" lifecycle = Production description = "Shop by ID"
+  policy = anyOf(service("feed-api"), service("storefront-api"))
+}
+
+type Card = { title: String, price: Option[Float64], skus: Seq[Int64], seller: String }
+
+// One entry per id, in order; None where the product does not exist.
+query cards(ids: Seq[ProductId]): Seq[Option[Card]] policy service("feed-api") =
+  for { id <- ids } yield
+    product.fetch(id, { locale = "fr-FR" }) match {
+      case None    => None
+      case Some(p) => Some({ title = p.title, price = p.price, skus = p.skus,
+                             seller = commerce.shop.get(p.shopId).name })
+    }
+
+type ProductDetail = {
+  id: ProductId, title: String, price: Option[Float64], skus: Seq[Int64],
+  seller: { name: String, rating: Option[Float64] }
+}
+type FeedCard = { id: ProductId, title: String, seller: String }
+
+query productDetail(id: ProductId, locale: String): ProductDetail
+  policy anyOf(service("storefront-api"), service("feed-api")) =
+  let p = product.get(id, { locale = locale }) in
+  let s = shop.get(p.shopId) in
+  { id = p.id, title = p.title, price = p.price, skus = p.skus,
+    seller = { name = s.name, rating = s.rating } }
+
+// A product that no longer exists drops its card.
+query feed(ids: Seq[ProductId], locale: String): Seq[FeedCard] policy service("feed-api") =
+  for {
+    id <- ids
+    Some(p) = product.fetch(id, { locale = locale })
+    s = shop.get(p.shopId)
+  } yield { id = p.id, title = p.title, seller = s.name }
+
+// A resource computed from other resources. Callers cannot tell it from one backed by an RPC.
+type ProductCard = { id: ProductId, title: String, seller: String }
+
+resource productCard: Fetch[ProductId, ProductView, ProductCard] = computed {
+  owner = "merchant-experience" contact = "mx-oncall" lifecycle = Production
+  description = "Product title with its seller's name"
+  policy = service("feed-api")
+  fetch = (id, view) =>
+    product.fetch(id, view) match {
+      case None    => None
+      case Some(p) => Some({ id = p.id, title = p.title, seller = shop.get(p.shopId).name })
+    }
+}
+
+// Degrades instead of failing when the shop service is down.
+query sellerName(id: ShopId): String policy service("feed-api") =
+  attempt(shop.get(id).name) match {
+    case Ok(name) => name
+    case Err(e)   => "unavailable"
+  }

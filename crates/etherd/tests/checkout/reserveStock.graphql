@@ -1,0 +1,4 @@
+# Checkout holds stock for an order. Run as POST /v1/gql/checkout.ReserveStock
+mutation ReserveStock($product: ID!, $quantity: Long!, $order: String!) {
+  hold: inventory_reserve(productId: $product, quantity: $quantity, orderRef: $order) { reserved remaining }
+}

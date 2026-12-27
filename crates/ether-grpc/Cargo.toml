@@ -1,0 +1,16 @@
+[package]
+name = "ether-grpc"
+description = "gRPC backing for Ether: runtime .proto compiler and dynamic messages over HTTP/2"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ether-core.workspace = true
+ether-catalog.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["net", "rt"] }
+bytes.workspace = true
+h2.workspace = true
+http.workspace = true
+prost-reflect.workspace = true
+protox.workspace = true

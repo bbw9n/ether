@@ -1,0 +1,16 @@
+[package]
+name = "ether-thrift"
+description = "Thrift backing for Ether: runtime IDL parser and binary codec, no generated code"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ether-core.workspace = true
+ether-catalog.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }
+
+[dev-dependencies]
+thrift.workspace = true
+ether-ql.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

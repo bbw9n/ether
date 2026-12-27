@@ -1,0 +1,13 @@
+# The storefront's product page: everything on the screen in one round trip.
+# Published with the catalog; run as POST /v1/gql/storefront.ProductPage
+query ProductPage($id: ID!, $region: String!, $related: [ID!]!) {
+  product: commerce_product(id: $id, locale: "en-GB") {
+    id
+    title
+    price
+    skus
+    shop { name rating }
+    stock(region: $region) { available backorder }
+  }
+  related: inventory_listing(ids: $related, region: $region) { id title seller available }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "ether-core"
+description = "Ether engine core: values, plan IR, catalog of resources, batching executor"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+futures.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "test-util"] }

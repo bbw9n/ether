@@ -1,0 +1,17 @@
+[package]
+name = "ether-cli"
+description = "ether: check, publish and roll back catalog namespaces against the registry"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ether"
+path = "src/main.rs"
+
+[dependencies]
+reqwest.workspace = true
+etherd.workspace = true
+ether-catalog.workspace = true
+ether-core.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }

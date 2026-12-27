@@ -1,0 +1,68 @@
+// The pilot namespace: a second team (inventory) publishes its own data and a query that
+// joins it with the commerce team's resources. Its backend speaks Thrift; theirs speak gRPC.
+namespace inventory
+
+type Stock = { productId: commerce.ProductId, available: Int64, warehouse: Option[String], backorder: Bool }
+type StockView = { region: String = "default" }
+
+resource stock: Fetch[commerce.ProductId, StockView, Stock] = thrift {
+  service = "inventory.stock" idl = "inventory.thrift"
+  batch = BatchGetStock keys = "product_ids" view = { region = "region" }
+  results = "stock" resultKey = "product_id"
+  rename = { product_id = "productId" }
+  maxBatch = 50 timeout = 200ms
+  owner = "inventory-team" contact = "inventory-oncall" lifecycle = Production description = "Stock level by product"
+  policy = anyOf(service("storefront-api"), service("feed-api"))
+}
+
+// Stock changes slowly compared with how often a listing is shown.
+resource stockCached: Fetch[commerce.ProductId, StockView, Stock] = cached { source = stock ttl = 2s }
+
+// A write: hold some stock for an order. Sent to the service once per command; the
+// service does not deduplicate by order, so it is declared not idempotent and Ether never
+// sends it a second time.
+type ReserveRequest = { productId: commerce.ProductId, quantity: Int64, orderRef: String, region: Option[String] }
+type Reservation = { reserved: Bool, remaining: Int64 }
+
+resource reserve: Execute[ReserveRequest, Reservation] = thrift {
+  service = "inventory.stock" idl = "inventory.thrift"
+  method = ReserveStock idempotent = false
+  rename = { product_id = "productId", order_ref = "orderRef" }
+  timeout = 500ms
+  owner = "inventory-team" contact = "inventory-oncall" lifecycle = Production description = "Hold stock for an order"
+  policy = service("checkout-api")
+}
+
+// Stock shows up as a field of Product in GraphQL.
+attach commerce.Product.stock = inventory.stockCached
+
+type Listing = { id: commerce.ProductId, title: String, seller: String, available: Option[Int64] }
+
+// A product listing with stock. If the inventory service fails or is slow, the listing is
+// still served, with `available` left empty.
+query listing(ids: Seq[commerce.ProductId], region: String): Seq[Listing] policy service("storefront-api") =
+  for {
+    id <- ids
+    Some(p) = commerce.product.fetch(id, { locale = "en-GB" })
+    s = commerce.shop.get(p.shopId)
+  } yield {
+    id = p.id, title = p.title, seller = s.name,
+    available = attempt(stock.fetch(id, { region = region })) match {
+      case Err(e)    => None
+      case Ok(found) => found match { case None => None case Some(st) => Some(st.available) }
+    }
+  }
+
+// The same listing reading stock through the cache.
+query listingCached(ids: Seq[commerce.ProductId], region: String): Seq[Listing] policy service("storefront-api") =
+  for {
+    id <- ids
+    Some(p) = commerce.product.fetch(id, { locale = "en-GB" })
+    s = commerce.shop.get(p.shopId)
+  } yield {
+    id = p.id, title = p.title, seller = s.name,
+    available = attempt(stockCached.fetch(id, { region = region })) match {
+      case Err(e)    => None
+      case Ok(found) => found match { case None => None case Some(st) => Some(st.available) }
+    }
+  }

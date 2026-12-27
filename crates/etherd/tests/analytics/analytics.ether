@@ -1,0 +1,34 @@
+// A ClickHouse table in the catalog, joined with a microservice. Needs an etherd built
+// with `--features relational`.
+//
+// `dailySales` is a table in ClickHouse; a query must constrain `day`. In `revenueByShop`
+// the inner query (filter, GROUP BY, sums) runs in ClickHouse as one statement, so only
+// one row per shop comes back; each shop's name is then looked up from the shop service
+// by key, and the ordering is done here.
+namespace analytics
+
+type DailySale = { day: String, shopId: commerce.ShopId, currency: String, orders: Int64, revenue: Float64 }
+// The columns a query must constrain.
+type DailySaleFilter = { day: String }
+
+resource dailySales: Scan[DailySaleFilter, DailySale] = clickhouse {
+  service = "analytics.clickhouse" table = "analytics.daily_sales"
+  rename = { shop_id = "shopId" }
+  maxRows = 100000 timeout = 5000ms
+  owner = "analytics-team" contact = "analytics-oncall" lifecycle = Production description = "Sales per shop, day and currency"
+  policy = service("storefront-api")
+}
+
+type RevenueKey  = { since: String, until: String, currency: String }
+type ShopRevenue = { shopId: commerce.ShopId, shop: Option[String], revenue: Option[Float64], orders: Option[Int64] }
+
+resource revenueByShop: Fetch[RevenueKey, Unit, Seq[ShopRevenue]] = relational {
+  tables = { sales = "dailySales", shop = "commerce.shop" }
+  sql = "SELECT t.shopId AS shopId, sh.name AS shop, t.revenue AS revenue, t.orders AS orders FROM (SELECT shopId, sum(revenue) AS revenue, sum(orders) AS orders FROM sales WHERE day >= $since AND day <= $until AND currency = $currency GROUP BY shopId) t LEFT JOIN shop sh ON sh._key = t.shopId ORDER BY t.revenue DESC, t.shopId"
+  maxRows = 1000
+  owner = "analytics-team" contact = "analytics-oncall" lifecycle = Production description = "Revenue per shop over a range of days"
+  policy = service("storefront-api")
+}
+
+query topShops(since: String, until: String, currency: String): Seq[ShopRevenue] policy service("storefront-api") =
+  revenueByShop.get({ since = since, until = until, currency = currency })
